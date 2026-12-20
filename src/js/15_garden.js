@@ -265,7 +265,7 @@ scatter(roseGeo, roseMat, roseList);
 
 // 鳥のとまる所（35_birds.js で使う）
 const PERCHES = {
-  cushion:new V3(-1.16, CUSHION_TOP + 0.03, 1.1),
+  cushion:new V3(-0.86, CUSHION_TOP + 0.03, 0.9),   // しろ。角の上だと少し落ちて見えたので内へ寄せた（N の指摘、2026-12-20）
   archL:archPerch[0], archR:archPerch[1],
   hedge:hedgePerch,
   plaza:new V3(2.55, GROUND + 0.02, -1.6),

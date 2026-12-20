@@ -80,8 +80,9 @@ const TRACK = (()=>{
     if (!t.off.length) return {name:t.seq[t.ptr], wrong:false, list:t.step.segs[t.segOf[t.ptr]].moves, at:t.ptr - t.segOf.indexOf(t.segOf[t.ptr])};
     const want = t.seq[t.ptr];
     if (t.off.length === 1 && t.off[0][0] === want[0]){
+      // 回す向き・回数が足りない（同じ面）：違う所ではないので、残りだけを普通の手として出す（N の指摘、2026-12-20）
       const m = mk(want[0], normQ(kOf(want) - kOf(t.off[0])));
-      return {name:m, wrong:true, list:[m], at:0};
+      return {name:m, wrong:false, list:[m], at:0};
     }
     const fix = t.off.slice().reverse().map(invName);
     return {name:fix[0], wrong:true, list:fix, at:0};

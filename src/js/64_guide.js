@@ -20,17 +20,18 @@ const GUIDE = (()=>{
     '黄の角の向きをそろえる。'];
   // しろの言うこと（62_solver.js の note・shape ごと）。手順は覚える形で書く（持ち方は札の向きに合わせて回してある）
   const SAY = {
-    idle:'Scramble で崩すと、そろえ方を教える。',
-    cross:'紫の二色の駒を、紫の真ん中のまわりに四つ並べる。横の色は、となりの真ん中と同じ色に。',
-    corner:'紫の角を下の四すみに入れる。入れる場所の真上へ回し、右手前に持って R U R\' U\' をそろうまでくり返す。',
+    idle:'Scrambleで崩したら、そろえ方を教えるよ。',   // N の文（2026-12-20）
+    // cross・corner・right・topCross:L は N の文（2026-12-20）。left は right に合わせて Claude が書いた
+    cross:'紫が真ん中の面で、紫の十字を作る。\n外側の色は、その面の真ん中の色と揃える。',
+    corner:'紫の角を揃える。入れる場所の真上へ回し、紫の面を下にして、その角が右手前に来るように箱の向きを変え、R U R\' U\' をそろうまでくり返す。',
     cornerTwist:'場所は合っていて、向きだけ違う紫の角。R U R\' U\' をそろうまでくり返す。',
     cornerOut:'違う場所に入った紫の角を、R U R\' U\' で一度上に出す。',
-    right:'上の段の辺を真ん中の段へ。手前の色を真ん中に合わせる。上の色が右の面の色なら、右へ入れる。',
-    left:'上の段の辺を真ん中の段へ。手前の色を真ん中に合わせる。上の色が左の面の色なら、左へ入れる。',
+    right:'紫の面を下にして、中段を揃える。\n上面の黄色は中段には使わないため、黄色のない駒を選ぶ。\n選んだ駒を正面の上段の真ん中に置き、上の色が右の面の色なら、U R U\' R\' U\' F\' U F で右へ入れる。',
+    left:'紫の面を下にして、中段を揃える。\n上面の黄色は中段には使わないため、黄色のない駒を選ぶ。\n選んだ駒を正面の上段の真ん中に置き、上の色が左の面の色なら、U\' L\' U L U F U\' F\' で左へ入れる。',
     middleOut:'真ん中の段に入った違う辺を、右へ入れる手順で一度上に出す。',
     'topCross:dot':'黄が真ん中だけ。F R U R\' U\' F\' で、L の字になる。',
-    'topCross:L':'黄が L の字。L を左奥に置いて F R U R\' U\' F\'。',
-    'topCross:line':'黄が一列。横向きに置いて F R U R\' U\' F\'。',
+    'topCross:L':'上の面に黄色の十字を作る。上の面で、真ん中の上下左右にある黄色2マスが奥と左に来るように上段を回して、F R U R\' U\' F\'。',
+    'topCross:line':'黄が一列。上段を回して横向きに置き、F R U R\' U\' F\'。',
     'topEdges:adj':'黄の辺の横の色を合わせる。合った二つを後ろと右に置いて、R U R\' U R U2 R\' U。',
     'topEdges:opp':'黄の辺の横の色を合わせる。合った二つが向かい合っていたら、そのまま R U R\' U R U2 R\' U。',
     align:'上の段を回して、横の色を合わせる。',
@@ -107,7 +108,7 @@ const GUIDE = (()=>{
     if (r === 'done'){ replan(c); react(G.t && G.t.step.stage > old.stage ? 'hop' : 'sing'); }
     // 外れすぎた・自分で先へ進んだ：いまの形から決め直す
     else if (r === 'lost' || (r === 'off' && old.stage < 7 && SOLVER.stageOf(c) > old.stage)) replan(c);
-    else if (r === 'off' && !G.peer){ G.peer = true; react('peer'); }
+    else if (r === 'off' && !G.peer && TRACK.next(G.t).wrong){ G.peer = true; react('peer'); }
     else if (r === 'on') G.peer = false;
     show();
   }
@@ -119,7 +120,7 @@ const GUIDE = (()=>{
     if (!active()) return SAY.idle;
     if (G.hint === 2) return G.top >= 1 && G.top <= 7 ? GOAL[G.top] : SAY.idle;
     if (!G.t) return SAY.idle;
-    if (G.t.off.length) return SAY.wrong;
+    if (TRACK.next(G.t).wrong) return SAY.wrong;
     const st = G.t.step;
     return SAY[st.shape ? st.note + ':' + st.shape : st.note] || GOAL[st.stage];
   }
@@ -293,7 +294,7 @@ const GUIDE = (()=>{
   function snap(){ if (G.orient){ cubeRoot.quaternion.copy(G.orient.to); G.orient = null; } }
 
   // ---- 毎フレーム ----
-  let tailKey = '';
+  let tailKey = '', lastBarTop = -1;
   function tick(now, t){
     const guiding = G.on && G.hint < 2 && G.t && !G.done;
     if (guiding && G.wantOrient && !busy() && !VIEW.spin && !drag){ G.wantOrient = false; startOrient(); }
@@ -314,6 +315,8 @@ const GUIDE = (()=>{
     } else { for (const g of strips) g.visible = false; ring.visible = false; }
     setCage(guiding ? G.t.fk : null);
     if (cage.visible) cage.scale.setScalar(1 + 0.025*Math.sin(t*Math.PI*2/1.2));
+    // 下の帯の高さが変わったら（Safari のツールバーの出入り・タブの切り替えなど、resize が来ないことがある）札とカメラを置き直す
+    if (Math.abs($('bar').getBoundingClientRect().top - lastBarTop) > 0.5) fitCamera();
     if (G.on){
       updateAlg(viewFrame());
       // 札の角：しろの方を指す
@@ -334,7 +337,15 @@ const GUIDE = (()=>{
     document.body.classList.toggle('wide', wide);
     const bar = $('bar').getBoundingClientRect();
     card.style.bottom = (h - bar.top + 10) + 'px';
+    lastBarTop = bar.top;
     if (!G.on) return {left:0, bottom:0};
+    // 文の欄の高さ：どの文も切れずに入る高さを、いまの幅で測る（縦の画面で文が変わってもキューブが動かないように）
+    const keep = gSay.textContent;
+    gSay.style.height = 'auto';
+    let hMax = 0;
+    for (const t of [...Object.values(SAY), ...GOAL, ...DONE]){ gSay.textContent = t; hMax = Math.max(hMax, gSay.scrollHeight); }
+    gSay.textContent = keep;
+    gSay.style.height = hMax + 'px';
     const r = card.getBoundingClientRect();
     return wide ? {left:r.right + 6, bottom:0} : {left:0, bottom:h - r.top + 2};
   }
