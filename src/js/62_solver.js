@@ -182,11 +182,10 @@ const SOLVER = (()=>{
   const upEdges = (col, fr)=>['F', 'R', 'B', 'L'].filter(n=>upColor(col, pos(fr, 'U', n)) === 'U').join('');
   function planTopCross(col){
     const sh = crossShape(col), shape = ['dot', 'L', 'line'][sh];
-    // L は左奥（後ろと左）、線は横（右と左）に置く。点はどこからでも
-    const want = {L:'BL', line:'RL'}[shape];
-    const f = SIDES.find(f=>!want || upEdges(col, frameMap('U', f)) === want);
-    const fr = frameMap('U', f);
-    return {stage:4, frame:{up:'U', front:f}, segs:[{moves:abs(ALG.cross, fr)}], focus:null, note:'topCross', shape};
+    // L は左奥（後ろと左）、線は横（右と左）に、上の段を回して置く（持ち方は変えない）。点はどこからでも
+    const want = {L:'BL', line:'RL'}[shape], fr = frameMap('U', 'F');
+    const u = AUF.find(u=>!want || upEdges(apply(col, u), fr) === want);
+    return {stage:4, frame:{up:'U', front:'F'}, segs:[...(u.length ? [{moves:u}] : []), {moves:abs(ALG.cross, fr)}], focus:null, note:'topCross', shape};
   }
 
   // ---- 5 山吹の辺：上を回して二つ合わせ、R U R' U R U2 R' U ----
