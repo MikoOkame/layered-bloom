@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3e6e1">
+<title>Layered Bloom</title>
+<!--
+  Layered Bloom（花重ね）　2026-12-20
+  六面そろえ V2（prototypes/v2/。庭園と小鳥）に、そろえ方の案内を付けたもの（V3）。題は N が決めた（「花重ね」を英題に）。
+  N の注文：「v3にして一面揃えるだけで1時間かかる人向けの完成手順ガイド付けて」。
+  N が決めたこと：教え方は光らせる方式（次に回す層に矢印。日本語の手順書は Claude が書いても分かりやすくならないので、仕方なく）、
+  ゴールは覚えて自力で解けるようになること、教えるのは小鳥（クッションのしろ）。
+
+  ・単体 HTML。three.js 0.160（GLTFLoader・SkeletonUtils.clone 入り）と、鳥のモデル・テクスチャ六枚を埋め込んである（通信なしで動く）。
+    three.js は羽休めと同じ束（hane-yasume/vendor/three-bundle.js。window.THREE / GLTFLoader / cloneSkinned）。
+  ・元は src/。このファイルは node tools/build.mjs で作る。手で直さない。
+  ・コードは最初の <script>（関数 LayeredBloom）。その下は鳥の素材（base64）と three.js（長い一行）なので読まなくていい。
+  ・案内（js/60_cube.js・62_solver.js・63_track.js・64_guide.js）：段ごとの解き方（藤の十字 → 藤の角 → 二段目 → 山吹の十字 → 山吹の辺 → 山吹の角の場所 → 山吹の角の向き）。
+    いまの形を読んで次の一手を決め、回す層に矢印、見る駒に枠、しろの札に記号（R U R' U' など。名前は画面の向きで決まる）を出す。
+    違う所を回すと、もどす手を出す。手がかりは 矢印・記号・段だけ の三つから減らせる。下の帯の Guide で消せる。
+  ・カメラは庭に置いたまま。キューブの面をなぞるとその層が回り、キューブの外をなぞるとキューブそのものが回る。鳥に触れると歌う。
+    PC のキー（U D L R F B M E S X Y Z、Shift で逆、Ctrl/⌘+Z で Undo）は、画面の向きで決まる（いま手前にある面が F）。
+  ・半透明の絵は使っていない（花びら・矢印も不透明な板）。iPhone の虹色の点々よけ。
+  ・回した手・時間・キューブの向き・案内の途中は localStorage（layered-bloom）に残り、開き直すと続きから。V1・V2 の記録とは別。
+  ・Scramble・Reset をうっかり押しても、続けて Undo を押せば、押す前の形・手・時間に戻せる（N の注文、2026-12-20）。
+  ・ボタンは英語（Scramble・Undo・Reset・Guide・Sound）。日本語では「一手戻す・巻き戻す・元に戻す」と戻すが並んで見分けにくい、と N（2026-12-20）。
+  ・URL に ?debug で window.RS に中身を出す（確かめ用）、?reset で記録を消す。
+-->
+<style>
+:root{
+  --bg:#f3e6e1; --ink:#5a3742; --dim:rgba(90,55,66,.62); --faint:rgba(90,55,66,.3); --gold:#c39a4e; --paper:rgba(253,248,242,.94);
+  --mincho:"Hiragino Mincho ProN","Yu Mincho","YuMincho","Noto Serif JP","Noto Serif CJK JP",serif;
+  --st:env(safe-area-inset-top,0px); --sb:env(safe-area-inset-bottom,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;overscroll-behavior:none;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation;font-family:var(--mincho)}
+#gl{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.hide{display:none!important}
+
+/* 上：時間と手数（下の帯と同じ便箋の札に載せる） */
+#top{position:fixed;left:0;right:0;margin:0 auto;width:max-content;top:calc(var(--st) + 14px);min-width:9.5em;padding:8px 26px 9px;text-align:center;pointer-events:none;
+  transition:opacity .35s;background:var(--paper);border:3px double var(--gold)}
+#top.off{opacity:0}
+#done{white-space:nowrap;font-size:17px;letter-spacing:.6em;text-indent:.6em;margin-bottom:6px;color:#9a6f2c}
+#done::before,#done::after{content:"";display:inline-block;width:5px;height:5px;background:var(--gold);transform:rotate(45deg);vertical-align:middle;margin:0 .9em 0 .3em}
+#done::after{margin:0 0 0 .3em}
+#time{font-size:32px;letter-spacing:.05em;font-variant-numeric:tabular-nums;line-height:1.1}
+#moves{font-size:15px;color:var(--dim);letter-spacing:.2em;text-indent:.2em;margin-top:4px;font-variant-numeric:tabular-nums}
+#top.paused #time{color:var(--dim)}
+
+/* 下：便箋の帯に、金の二重線 */
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;padding:12px max(4px,calc(50vw - 330px)) calc(var(--sb) + 14px);
+  background:var(--paper);border-top:3px double var(--gold)}
+/* 五つのボタンは文字の長さに合わせて伸び縮みし、余りを同じだけ分ける（区切りとの間がそろう） */
+#bar button{position:relative;flex:1 1 auto;padding:14px 0 13px;font-size:min(16px,3.7vw);letter-spacing:.03em;text-indent:.03em;white-space:nowrap}
+#bar button+button::before{content:"";position:absolute;left:-2px;top:50%;width:4px;height:4px;margin-top:-2px;background:var(--gold);transform:rotate(45deg)}
+#bar button::after{content:"";position:absolute;left:26%;right:26%;bottom:7px;height:1px;background:var(--gold);transform:scaleX(0);transition:transform .15s}
+#bar button:active:not(:disabled)::after{transform:scaleX(1)}
+#bar button:disabled{color:var(--faint);cursor:default}
+#bar .v{display:inline-block;min-width:2.2em;text-align:left;letter-spacing:.06em}
+
+/* しろの札：縦の画面は下の帯の上、横の画面は左。高さを決めておき、文が変わってもキューブが動かないように */
+#guide{position:fixed;left:10px;right:10px;padding:8px 14px 9px;background:var(--paper);border:3px double var(--gold);
+  font-size:min(15px,3.85vw);line-height:1.6;letter-spacing:.04em}
+body.wide #guide{right:auto;left:16px;width:min(340px,40vw)}
+#guide .gh{display:flex;align-items:center;gap:.6em;font-size:.86em;color:var(--dim);letter-spacing:.1em;white-space:nowrap;height:1.9em}
+#gDots{display:inline-flex;gap:5px;padding-left:2px}
+#gDots i{width:6px;height:6px;border:1px solid var(--gold);transform:rotate(45deg)}
+#gDots i.on{background:var(--gold)}
+#gDots i.now{background:var(--ink);border-color:var(--ink)}
+#gStage{color:var(--ink)}
+#gHint{margin-left:auto;display:flex}
+#gHint button{position:relative;padding:4px .4em;color:var(--faint);letter-spacing:.06em}
+#gHint button.on{color:var(--ink)}
+#gHint button.on::after{content:"";position:absolute;left:.4em;right:.4em;bottom:1px;height:1px;background:var(--gold)}
+#gSay{margin:.3em 0 0;height:4.8em;overflow:hidden}
+body.wide #gSay{height:auto;min-height:4.8em}
+#gAlg{height:1.75em;margin-top:.25em;font-size:1.12em;letter-spacing:.06em;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
+#gAlg span{display:inline-block;margin-right:.55em;color:var(--dim)}
+#gAlg span.past{color:var(--faint)}
+#gAlg span.now{color:var(--ink);box-shadow:inset 0 -2px 0 var(--gold)}
+#gAlg.back span{color:#b4436a}
+#gAlg.back span.now{box-shadow:inset 0 -2px 0 #b4436a}
+#gTail{position:absolute;top:-9px;width:13px;height:13px;background:var(--paper);border-left:3px double var(--gold);border-top:3px double var(--gold);transform:rotate(45deg)}
+body.wide #gTail{left:auto;right:-9px;transform:rotate(135deg)}
+
+/* PC だけ：キーの一覧（帯の左） */
+#keys{display:none;position:fixed;left:22px;bottom:calc(var(--sb) + 16px);font-size:12px;color:var(--dim);letter-spacing:.14em;line-height:2;font-variant-numeric:tabular-nums}
+#keys b{font-weight:normal;color:var(--ink)}
+@media (hover:hover) and (pointer:fine) and (min-width:960px){ #keys{display:block} }
+</style>
+</head>
+<body>
+<canvas id="gl" tabindex="-1"></canvas>
+<div id="top" class="off">
+  <div id="done" class="hide">そろった</div>
+  <div id="time">0:00.00</div>
+  <div id="moves">0手</div>
+</div>
+<section id="guide" class="hide">
+  <div class="gh"><span id="gDots"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="gStage"></span><span id="gHint"><button>矢印</button><button>記号</button><button>段だけ</button></span></div>
+  <p id="gSay"></p>
+  <div id="gAlg"></div>
+  <i id="gTail"></i>
+</section>
+<nav id="bar">
+  <button id="bScr">Scramble</button><button id="bUndo" disabled>Undo</button><button id="bRew" disabled>Reset</button><button id="bGuide">Guide <span class="v">ON</span></button><button id="bSnd">Sound <span class="v">ON</span></button>
+</nav>
+<div id="keys"><b>U D L R F B</b>　<b>M E S</b>　<b>X Y Z</b><br><b>Shift</b> reverse　<b id="kUndo">Ctrl+Z</b> Undo</div>
+<script>
+<!--@js-->
+</script>
+<script>const ASSETS = {"glb":"{{embed:bird/MyBird_v1.1_notex.glb}}","tex":{"01_shiro":"{{embed:bird/tex_bird_01_shiro.jpg}}","03_momo":"{{embed:bird/tex_bird_03_momo.jpg}}","04_sumire":"{{embed:bird/tex_bird_04_sumire.jpg}}","06_sora":"{{embed:bird/tex_bird_06_sora.jpg}}","07_kinako":"{{embed:bird/tex_bird_07_kinako.jpg}}","10_hoshi":"{{embed:bird/tex_bird_10_hoshi.jpg}}"}};</script>
+<script>{{vendor:three-bundle.js}}</script>
+<script>LayeredBloom();</script>
+</body>
+</html>

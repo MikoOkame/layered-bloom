@@ -1,0 +1,402 @@
+// ---- そろえ方の案内（クッションのしろが教える） ----
+// N の注文（2026-12-20）：「一面揃えるだけで1時間かかる人向けの完成手順ガイド」。
+// N が決めたこと：教え方は光らせる方式（次に回す層に矢印）。ゴールは覚えて自力で解けるようになること（手がかりを減らせる）。教えるのは小鳥。
+// 七つの段（62_solver.js）のどこにいて、次に何を回すかを、しろの札と矢印で見せる。
+// 手がかり：0 矢印（矢印・見る駒の枠・記号）／1 記号（枠・記号）／2 段だけ（段の目あてだけ。手順は追わない）。
+// 形は手の記録から作る：キューブの中の並び cl ＝ base に ST.hist を順に回したもの（20_turn.js の手は全部ここを通る）。
+// 教えるのは Scramble で崩したあとだけ（手の記録に崩した手があるとき）。そろった形から手で回して遊んでいる間は、口を出さない。
+const GUIDE = (()=>{
+  const card = $('guide'), gStage = $('gStage'), gDots = $('gDots'), gSay = $('gSay'), gAlg = $('gAlg'), gTail = $('gTail'), bGuide = $('bGuide');
+  const hintBtns = [...card.querySelectorAll('#gHint button')];
+  const STAGES = ['', '紫の十字', '紫の角', '二段目', '黄の十字', '黄の辺', '黄の角の場所', '黄の角の向き'];
+  // 段だけ：段の目あて
+  const GOAL = ['',
+    '紫の十字を作る。横の色は、となりの真ん中と同じ色に。',
+    '紫の角を下の四すみに入れて、紫の面をそろえる。',
+    '真ん中の段の四つの辺を入れる。',
+    '黄の十字を作る。',
+    '黄の辺の横の色を、真ん中に合わせる。',
+    '黄の角を、正しい場所へ。',
+    '黄の角の向きをそろえる。'];
+  // しろの言うこと（62_solver.js の note・shape ごと）。手順は覚える形で書く（持ち方は札の向きに合わせて回してある）
+  const SAY = {
+    idle:'Scramble で崩すと、そろえ方を教える。',
+    cross:'紫の二色の駒を、紫の真ん中のまわりに四つ並べる。横の色は、となりの真ん中と同じ色に。',
+    corner:'紫の角を下の四すみに入れる。入れる場所の真上へ回し、右手前に持って R U R\' U\' をそろうまでくり返す。',
+    cornerTwist:'場所は合っていて、向きだけ違う紫の角。R U R\' U\' をそろうまでくり返す。',
+    cornerOut:'違う場所に入った紫の角を、R U R\' U\' で一度上に出す。',
+    right:'上の段の辺を真ん中の段へ。手前の色を真ん中に合わせる。上の色が右の面の色なら、右へ入れる。',
+    left:'上の段の辺を真ん中の段へ。手前の色を真ん中に合わせる。上の色が左の面の色なら、左へ入れる。',
+    middleOut:'真ん中の段に入った違う辺を、右へ入れる手順で一度上に出す。',
+    'topCross:dot':'黄が真ん中だけ。F R U R\' U\' F\' で、L の字になる。',
+    'topCross:L':'黄が L の字。L を左奥に置いて F R U R\' U\' F\'。',
+    'topCross:line':'黄が一列。横向きに置いて F R U R\' U\' F\'。',
+    'topEdges:adj':'黄の辺の横の色を合わせる。合った二つを後ろと右に置いて、R U R\' U R U2 R\' U。',
+    'topEdges:opp':'黄の辺の横の色を合わせる。合った二つが向かい合っていたら、そのまま R U R\' U R U2 R\' U。',
+    align:'上の段を回して、横の色を合わせる。',
+    topCorners:'黄の角を正しい場所へ。場所の合った角を右手前に置いて、U R U\' L\' U R\' U\' L。',
+    topCornersNone:'場所の合った黄の角が一つもない。どこからでも U R U\' L\' U R\' U\' L。',
+    twist:'右手前の角の黄が上を向くまで、R\' D\' R D をくり返す。下が崩れても、最後にはもどる。',
+    nextCorner:'持ち方は変えずに、上の段だけ回して、次の角を右手前へ。',
+    finish:'上の段を回せば、そろう。',
+    wrong:'違う所が回った。もどしてから続ける。',
+  };
+  const DONE = ['そろった。次は矢印なしで。', 'そろった。次は記号もなしで。', 'そろった。'];
+
+  const G = {on:true, hint:0, base:null, cl:null, t:null, f7:null, top:0, done:false, peer:false, orient:null, wantOrient:false};
+  const col = ()=>TRACK.colOf(G.cl);
+  const active = ()=>G.on && ST.userFrom > 0;
+  const stageNum = c=>SOLVER.stageOf(c) || 8;   // そろっていれば 8
+
+  // ---- 3D の並びを読む（止まっているときだけ） ----
+  function read3D(){
+    const cl = new Array(54), P = new V3();
+    for (const st of stickers){
+      const n = stickerLocal(st, P), nv = [0, 0, 0];
+      nv[n.ax] = n.s;
+      cl[LC.idx([Math.round(P.x), Math.round(P.y), Math.round(P.z)], nv)] = st.userData.face;
+    }
+    return cl;
+  }
+
+  // ---- 手順を決める・追う ----
+  function replan(c = col()){
+    const st = SOLVER.plan(c, {front7:G.f7});
+    G.f7 = st && st.stage === 7 ? st.frame.front : null;
+    G.t = st && TRACK.begin(c, st);
+    if (G.t){ G.t.fk = st.focus ? LC.setKey(LC.colorsAt(c, st.focus)) : null; G.wantOrient = true; }
+    G.peer = false;
+  }
+  // 崩す・巻き戻す・元に戻す：手の記録から形を作り直して、最初から
+  function reset(){
+    G.cl = ST.hist.reduce((c, m)=>LC.applyMv(c, m), G.base);
+    G.t = null; G.f7 = null; G.done = false; G.peer = false; G.orient = null;
+    const c = col();
+    G.top = stageNum(c);
+    if (active() && G.hint < 2 && !LC.isSolved(c)) replan(c);
+    show();
+  }
+  // そろって手の記録を空にするとき：いまの形を土台にする
+  function rebase(){ G.base = G.cl.slice(); }
+  const react = kind=>BIRDS.act('shiro', kind);
+  // 遊ぶ人の手（キューブの中の手）が一つ記録された
+  function moved(m){
+    const fr = TRACK.frameOf(G.cl);
+    G.cl = LC.applyMv(G.cl, m);
+    if (!active()){
+      if (G.done && !LC.isSolved(col())){ G.done = false; show(); }   // そろったあと手で回し始めたら、「そろった」は下げる
+      return;
+    }
+    const c = col();
+    if (LC.isSolved(c)){
+      if (G.t || G.top < 8) G.done = true;
+      G.t = null; G.f7 = null; G.top = 8;
+      show();
+      return;
+    }
+    G.done = false;
+    if (G.hint === 2){
+      const s = stageNum(c);
+      if (s > G.top){ react('hop'); G.top = s; }   // 段だけ：自分で解いている途中は崩れるので、上がったときだけ数える
+      show();
+      return;
+    }
+    if (!G.t){ replan(c); show(); return; }
+    const old = G.t.step;
+    const r = TRACK.feed(G.t, c, TRACK.colMoves(fr, m));
+    if (r === 'done'){ replan(c); react(G.t && G.t.step.stage > old.stage ? 'hop' : 'sing'); }
+    // 外れすぎた・自分で先へ進んだ：いまの形から決め直す
+    else if (r === 'lost' || (r === 'off' && old.stage < 7 && SOLVER.stageOf(c) > old.stage)) replan(c);
+    else if (r === 'off' && !G.peer){ G.peer = true; react('peer'); }
+    else if (r === 'on') G.peer = false;
+    show();
+  }
+
+  // ---- しろの札 ----
+  let lastSay = null, lastStage = -1, lastHint = -1;
+  function sayText(){
+    if (G.done) return DONE[G.hint];
+    if (!active()) return SAY.idle;
+    if (G.hint === 2) return G.top >= 1 && G.top <= 7 ? GOAL[G.top] : SAY.idle;
+    if (!G.t) return SAY.idle;
+    if (G.t.off.length) return SAY.wrong;
+    const st = G.t.step;
+    return SAY[st.shape ? st.note + ':' + st.shape : st.note] || GOAL[st.stage];
+  }
+  const shownStage = ()=>G.done ? 8 : !active() ? 0 : G.hint === 2 ? (G.top <= 7 ? G.top : 0) : (G.t ? G.t.step.stage : 0);
+  function show(){
+    card.classList.toggle('hide', !G.on);
+    bGuide.querySelector('.v').textContent = G.on ? 'ON' : 'OFF';
+    if (!G.on) return;
+    const say = sayText();
+    if (say !== lastSay){ gSay.textContent = say; lastSay = say; }
+    const s = shownStage();
+    if (s !== lastStage){
+      gStage.textContent = s >= 1 && s <= 7 ? STAGES[s] : '';
+      [...gDots.children].forEach((d, i)=>{ d.className = i + 1 < s ? 'on' : i + 1 === s ? 'now' : ''; });
+      lastStage = s;
+    }
+    if (G.hint !== lastHint){ hintBtns.forEach((b, i)=>b.classList.toggle('on', i === G.hint)); lastHint = G.hint; }
+  }
+  // 記号の行：いまのひとまとまり（外れたら、もどす手）。名前は画面の向きで決める（手前が F）
+  let algKey = '';
+  function viewName(fr, vf, name){
+    const m = TRACK.cubeMove(fr, name), s = m.mask === 4 ? 1 : -1, k = normQ(-s*m.q);
+    let f = '?';
+    for (const [a, b] of [['F', 'B'], ['U', 'D'], ['R', 'L']]){
+      const n = vf[a];
+      if (n.ax === m.ax) f = n.s === s ? a : b;
+    }
+    return TRACK.mk(f, k);
+  }
+  function updateAlg(vf){
+    let k = '', html = '', back = false;
+    if (G.on && G.hint < 2 && G.t && !G.done){
+      const nx = TRACK.next(G.t), fr = TRACK.frameOf(G.cl);
+      const names = nx.list.map(n=>viewName(fr, vf, n));
+      back = nx.wrong;
+      k = names.join(' ') + '|' + nx.at + '|' + back;
+      if (k !== algKey) html = names.map((n, i)=>`<span class="${i < nx.at ? 'past' : i === nx.at ? 'now' : ''}">${n}</span>`).join('');
+    }
+    if (k === algKey) return;
+    algKey = k;
+    gAlg.innerHTML = html;
+    gAlg.classList.toggle('back', back);
+  }
+
+  // ---- 矢印（キューブの中に置く。不透明な板だけ） ----
+  const INK = 0x5a3742;
+  const matFill = new T.MeshBasicMaterial({color:0xfffaf2, side:T.DoubleSide});
+  const matBack = new T.MeshBasicMaterial({color:0xf5bfd0, side:T.DoubleSide});   // もどす手
+  const matLine = new T.MeshBasicMaterial({color:INK, side:T.DoubleSide});
+  const shapes = polys=>new T.ShapeGeometry(polys.map(pts=>{ const s = new T.Shape(); pts.forEach(([x, y], i)=>i ? s.lineTo(x, y) : s.moveTo(x, y)); return s; }));
+  // まっすぐな矢印（+x 向き）。e だけ太らせたものを縁にする。heads=2 は半回転（先が二重）
+  function straight(e, heads){
+    const L = 2.5, w = 0.17 + 2*e, hw = 0.52 + 2.8*e, hl = 0.4 + 1.8*e, x1 = L/2 + 1.6*e;
+    const out = [[[-L/2 - e, -w/2], [x1 - hl, -w/2], [x1 - hl, w/2], [-L/2 - e, w/2]]];
+    for (let i = 0; i < heads; i++){ const x = x1 - i*0.34; out.push([[x - hl, -hw/2], [x, 0], [x - hl, hw/2]]); }
+    return shapes(out);
+  }
+  // 回る面に描く弧の矢印（反時計回り）
+  function arc(e, heads){
+    const r = 0.95, w = 0.17 + 2*e, hw = 0.52 + 2.8*e, hl = 0.4 + 1.8*e;
+    const a0 = 0.5 - e/r, tip = 0.5 + 4.1 + 1.6*e/r, aEnd = tip - hl/r, n = 32, body = [];
+    for (let i = 0; i <= n; i++){ const a = a0 + (aEnd - a0)*i/n; body.push([Math.cos(a)*(r + w/2), Math.sin(a)*(r + w/2)]); }
+    for (let i = n; i >= 0; i--){ const a = a0 + (aEnd - a0)*i/n; body.push([Math.cos(a)*(r - w/2), Math.sin(a)*(r - w/2)]); }
+    const out = [body];
+    for (let i = 0; i < heads; i++){
+      const t = tip - i*0.34/r, b = t - hl/r;
+      out.push([[Math.cos(b)*(r - hw/2), Math.sin(b)*(r - hw/2)], [Math.cos(t)*r, Math.sin(t)*r], [Math.cos(b)*(r + hw/2), Math.sin(b)*(r + hw/2)]]);
+    }
+    return shapes(out);
+  }
+  const E = 0.045;
+  const GEO = {s:[null, {fill:straight(0, 1), line:straight(E, 1)}, {fill:straight(0, 2), line:straight(E, 2)}],
+    a:[null, {fill:arc(0, 1), line:arc(E, 1)}, {fill:arc(0, 2), line:arc(E, 2)}]};
+  const noRay = o=>{ o.raycast = ()=>{}; return o; };
+  function arrowObj(){
+    const g = new T.Group(), inner = new T.Group(), line = noRay(new T.Mesh(GEO.s[1].line, matLine)), fill = noRay(new T.Mesh(GEO.s[1].fill, matFill));
+    fill.position.z = 0.006;
+    inner.add(line, fill); g.add(inner);
+    g.userData = {inner, line, fill, n:new V3(), t:new V3()};
+    g.visible = false;
+    cubeRoot.add(g);
+    return g;
+  }
+  const strips = [arrowObj(), arrowObj(), arrowObj(), arrowObj()], ring = arrowObj();
+  const M4G = new T.Matrix4(), VA = new V3(), VB = new V3(), VC = new V3();
+  let arrowKey = '';
+  const vec = (ax, s)=>{ const v = new V3(); v.setComponent(ax, s); return v; };
+  function setArrow(m, back){
+    const k = m.ax + '/' + m.mask + '/' + m.q + '/' + back;
+    if (k === arrowKey) return;
+    arrowKey = k;
+    const c = m.mask === 4 ? 1 : -1, sg = m.q > 0 ? 1 : -1, heads = Math.abs(m.q) === 2 ? 2 : 1, e = vec(m.ax, 1);
+    // 層の帯：回す軸に直交する四つの面に、動く向きの矢印
+    let i = 0;
+    for (let b = 0; b < 3; b++){
+      if (b === m.ax) continue;
+      for (const s of [-1, 1]){
+        const g = strips[i++], u = g.userData, n = vec(b, s);
+        u.n.copy(n);
+        u.t.crossVectors(e, n).multiplyScalar(sg);
+        VB.crossVectors(n, u.t);
+        g.quaternion.setFromRotationMatrix(M4G.makeBasis(u.t, VB, n));
+        g.position.copy(n).multiplyScalar(1.53).addScaledVector(e, c);
+        u.line.geometry = GEO.s[heads].line; u.fill.geometry = GEO.s[heads].fill;
+        u.fill.material = back ? matBack : matFill;
+      }
+    }
+    // 回る面：弧の矢印。外から見て、右手の向きに +軸のまわりなら、+の面では反時計回り
+    const u = ring.userData, n = vec(m.ax, c);
+    u.n.copy(n);
+    VA.set(0, 0, 0).setComponent((m.ax + 1) % 3, 1);
+    VB.crossVectors(n, VA);
+    ring.quaternion.setFromRotationMatrix(M4G.makeBasis(VA, VB, n));
+    ring.position.copy(n).multiplyScalar(1.53);
+    ring.scale.set(1, sg*c, 1);
+    u.line.geometry = GEO.a[heads].line; u.fill.geometry = GEO.a[heads].fill;
+    u.fill.material = back ? matBack : matFill;
+  }
+  // カメラから見える面にだけ出す
+  function facing(n){
+    VA.copy(n).applyQuaternion(cubeRoot.quaternion);
+    VC.copy(VA).multiplyScalar(1.5).add(cubeRoot.position);
+    VB.copy(camera.position).sub(VC).normalize();
+    return VA.dot(VB) > 0.12;
+  }
+
+  // ---- 見る駒の枠（駒の子にして、回すとついて行く） ----
+  const cage = new T.Group();
+  {
+    const S = 1.06, th = 0.05;
+    for (let ax = 0; ax < 3; ax++){
+      const size = [th, th, th];
+      size[ax] = S + th;
+      const geo = new T.BoxGeometry(...size), o = [0, 1, 2].filter(i=>i !== ax);
+      for (const a of [-1, 1]) for (const b of [-1, 1]){
+        const mesh = noRay(new T.Mesh(geo, matLine)), p = [0, 0, 0];
+        p[o[0]] = a*S/2; p[o[1]] = b*S/2;
+        mesh.position.fromArray(p);
+        cage.add(mesh);
+      }
+    }
+  }
+  const pieceOf = new Map();
+  for (const c of cubies){
+    const faces = c.children.filter(o=>o.userData.face).map(o=>o.userData.face);
+    pieceOf.set(LC.setKey(faces), c);
+  }
+  function setCage(fk){
+    const c = fk ? pieceOf.get(fk) : null;
+    if (!c){ cage.visible = false; return; }
+    if (cage.parent !== c) c.add(cage);
+    cage.visible = true;
+  }
+
+  // ---- 持ち方に向きを合わせる（ひとまとまりごと。見ている向きが違うときだけ） ----
+  const M4O = new T.Matrix4();
+  const cross = (a, b)=>[a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+  const sameDir = (n, v)=>v[n.ax] === n.s;
+  function startOrient(){
+    const st = G.t.step, fr = TRACK.frameOf(G.cl);
+    const u = TRACK.toCube(fr, LC.VEC[st.frame.up]), f = TRACK.toCube(fr, LC.VEC[st.frame.front]), r = cross(u, f);
+    const vf = viewFrame();
+    if (sameDir(vf.U, u) && sameDir(vf.F, f)) return;
+    M4O.set(r[0], r[1], r[2], 0, u[0], u[1], u[2], 0, f[0], f[1], f[2], 0, 0, 0, 0, 1);   // 行が r・u・f：キューブの中の向きを、最初の見え方の右・上・手前へ
+    const to = new T.Quaternion().setFromRotationMatrix(M4O).premultiply(CUBE_Q0);
+    G.orient = {from:cubeRoot.quaternion.clone(), to, t0:performance.now(), dur:700};
+  }
+  // 指でつかんだら止める（その向きのまま）
+  function hold(){ G.orient = null; G.wantOrient = false; }
+  // キーを押したら、合わせ終えた向きにしてから読む
+  function snap(){ if (G.orient){ cubeRoot.quaternion.copy(G.orient.to); G.orient = null; } }
+
+  // ---- 毎フレーム ----
+  let tailKey = '';
+  function tick(now, t){
+    const guiding = G.on && G.hint < 2 && G.t && !G.done;
+    if (guiding && G.wantOrient && !busy() && !VIEW.spin && !drag){ G.wantOrient = false; startOrient(); }
+    if (G.orient){
+      const o = G.orient, k = (now - o.t0)/o.dur;
+      cubeRoot.quaternion.slerpQuaternions(o.from, o.to, easeInOut(k));
+      if (k >= 1) G.orient = null;
+    }
+    // 矢印：回している間は消す
+    const showArrow = guiding && G.hint === 0 && !busy();
+    if (showArrow){
+      const nx = TRACK.next(G.t);
+      setArrow(TRACK.cubeMove(TRACK.frameOf(G.cl), nx.name), nx.wrong);
+      const p = Math.sin(t*Math.PI*2/1.2);
+      for (const g of strips){ g.visible = facing(g.userData.n); g.userData.inner.position.x = 0.07*p; }
+      ring.visible = facing(ring.userData.n);
+      ring.userData.inner.rotation.z = 0.07*p;
+    } else { for (const g of strips) g.visible = false; ring.visible = false; }
+    setCage(guiding ? G.t.fk : null);
+    if (cage.visible) cage.scale.setScalar(1 + 0.025*Math.sin(t*Math.PI*2/1.2));
+    if (G.on){
+      updateAlg(viewFrame());
+      // 札の角：しろの方を指す
+      const r = card.getBoundingClientRect(), b = toScreen(VA.copy(PERCHES.cushion).add(VB.set(0, 0.45, 0)));
+      const wide = document.body.classList.contains('wide');
+      const k = wide ? 'y' + Math.round(clamp(b.y - r.top, 22, r.height - 22)) : 'x' + Math.round(clamp(b.x - r.left, 26, r.width - 26));
+      if (k !== tailKey){
+        tailKey = k;
+        gTail.style.left = wide ? '' : (+k.slice(1) - 8) + 'px';
+        gTail.style.top = wide ? (+k.slice(1) - 8) + 'px' : '';
+      }
+    }
+  }
+
+  // ---- 札の置き場所（fitCamera から） ----
+  function layout(){
+    const w = innerWidth, h = innerHeight, wide = w >= 560 && w >= h*1.15;
+    document.body.classList.toggle('wide', wide);
+    const bar = $('bar').getBoundingClientRect();
+    card.style.bottom = (h - bar.top + 10) + 'px';
+    if (!G.on) return {left:0, bottom:0};
+    const r = card.getBoundingClientRect();
+    return wide ? {left:r.right + 6, bottom:0} : {left:0, bottom:h - r.top + 2};
+  }
+
+  // ---- 残す・読む ----
+  function dump(){
+    const t = G.t;
+    return {on:G.on ? 1 : 0, h:G.hint, top:G.top, d:G.done ? 1 : 0, f7:G.f7,
+      t:t && {s0:TRACK.key(t.s0), st:{stage:t.step.stage, note:t.step.note, shape:t.step.shape || null, frame:t.step.frame,
+        segs:t.step.segs.map(g=>({moves:g.moves, rep:!!g.rep}))}, p:t.ptr, o:t.off, fk:t.fk}};
+  }
+  const okMove = m=>typeof m === 'string' && !!LC.MOVES[m];
+  function restoreStep(d, c){
+    const st = d.st;
+    if (typeof d.s0 !== 'string' || d.s0.length !== 54 || !st || !Array.isArray(st.segs) || !st.frame) return null;
+    if (!st.segs.every(g=>g && Array.isArray(g.moves) && g.moves.every(okMove)) || !Array.isArray(d.o) || !d.o.every(okMove)) return null;
+    if (![1, 2, 3, 4, 5, 6, 7].includes(st.stage) || !LC.VEC[st.frame.up] || !LC.VEC[st.frame.front]) return null;
+    const t = TRACK.begin(d.s0.split(''), {stage:st.stage, note:String(st.note), shape:st.shape || undefined, frame:{up:st.frame.up, front:st.frame.front}, segs:st.segs});
+    if (!t.seq.length || !(d.p >= 0 && d.p < t.seq.length)) return null;
+    t.ptr = d.p | 0; t.off = d.o.slice(); t.fk = typeof d.fk === 'string' ? d.fk : null;
+    return TRACK.fits(t, c) ? t : null;
+  }
+  function boot(){
+    let g = null;
+    try { const d = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); g = d && d.g; } catch (e){}
+    const now = read3D();
+    G.base = ST.hist.slice().reverse().reduce((c, m)=>LC.applyMv(c, inv(m)), now);
+    G.cl = now;
+    if (g && typeof g === 'object'){ G.on = g.on !== 0; G.hint = [0, 1, 2].includes(g.h) ? g.h : 0; }
+    const c = col();
+    G.top = stageNum(c);
+    if (active() && !LC.isSolved(c)){
+      if (G.hint === 2) G.top = Math.max(G.top, clamp(g && g.top | 0, 0, 7));
+      else {
+        let t = null;
+        try { t = g && g.t && restoreStep(g.t, c); } catch (e){ t = null; }
+        if (t){ G.t = t; G.f7 = t.step.stage === 7 && LC.VEC[g.f7] ? g.f7 : null; }
+        else replan(c);
+        G.wantOrient = false;   // 開き直したときは、残した向きのまま
+      }
+    }
+    G.done = !!(g && g.d) && LC.isSolved(c);
+    show();
+  }
+
+  // ---- ボタン ----
+  bGuide.addEventListener('click', ()=>{
+    G.on = !G.on;
+    if (G.on) reset(); else { G.t = null; G.orient = null; show(); }
+    fitCamera();
+    save();
+  });
+  hintBtns.forEach((b, i)=>b.addEventListener('click', ()=>{
+    if (G.hint === i) return;
+    G.hint = i;
+    const c = col();
+    G.done = G.done && LC.isSolved(c);
+    if (i === 2){ G.t = null; G.f7 = null; G.top = stageNum(c); }
+    else if (!G.t && active() && !LC.isSolved(c)) replan(c);
+    show();
+    save();
+  }));
+
+  return {moved, reset, rebase, boot, dump, tick, layout, hold, snap, read3D, get state(){ return G; }, get parts(){ return {strips, ring, cage}; }};
+})();
