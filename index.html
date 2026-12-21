@@ -2385,11 +2385,47 @@ const GUIDE = (()=>{
   }
 
   // ---- 手順を決める・追う ----
+  // 次のまとまりを決める。終わりの手と次のまとまりの頭の手が同じ面なら（回した直後に逆に回して戻すなど）、
+  // 二つを一つの手にまとめ（打ち消し合えば消し）、次のまとまりも続けて一つの手順にする（N の指摘、2026-12-21）。
+  // 手順の中も同じ：同じ面の手が並べばまとめる。parts は、つないだまとまりごとの段・文・持ち方・見る駒（from は手順の何手目から）
+  const kOf = TRACK.kOf, mk = TRACK.mk;
+  function pushMove(seq, m){
+    const last = seq[seq.length - 1];
+    if (last && last[0] === m[0]){ const k = normQ(kOf(last) + kOf(m)); seq.pop(); if (k) seq.push(mk(m[0], k)); return; }
+    seq.push(m);
+  }
+  function chain(c0){
+    const seq = [], parts = [];
+    let c = c0, f7 = G.f7;
+    for (let n = 0; n < 40; n++){
+      const st = SOLVER.plan(c, {front7:f7});
+      if (!st) break;
+      const raw = st.segs.flatMap(g=>g.moves), ms = [];
+      for (const m of raw) pushMove(ms, m);   // 先にまとまりの中をまとめる（頭の U と手順の U' が消えることがある）
+      if (parts.length && (!seq.length || !ms.length || seq[seq.length - 1][0] !== ms[0][0])) break;   // 境目でまとまらない：ここで切る（次は終えたあとに決め直す）
+      const from = Math.max(0, seq.length - (parts.length ? 1 : 0));
+      for (const m of ms) pushMove(seq, m);
+      parts.push({from:Math.min(from, seq.length), stage:st.stage, note:st.note, shape:st.shape || null, frame:st.frame,
+        fk:st.focus ? LC.setKey(LC.colorsAt(c, st.focus)) : null, f7:st.stage === 7 ? st.frame.front : null});
+      c = LC.apply(c, raw);
+      f7 = st.stage === 7 ? st.frame.front : null;
+      if (!seq.length) break;
+    }
+    if (!parts.length) return null;
+    // 打ち消しで頭が空いたまとまりは、次と重なる。手が一つもないまとまりは外す
+    const ps = parts.filter((p, i)=>i < parts.length - 1 ? parts[i + 1].from > p.from : p.from < seq.length);
+    if (!ps.length) return null;
+    const p0 = ps[0];
+    return {stage:p0.stage, note:p0.note, shape:p0.shape, frame:p0.frame, segs:[{moves:seq}], parts:ps};
+  }
+  // いまのまとまり
+  const partAt = (t, ptr = t.ptr)=>{ const ps = t.step.parts; let p = ps[0]; for (const q of ps) if (q.from <= ptr) p = q; return p; };
+  const cur = ()=>partAt(G.t);
   function replan(c = col()){
-    const st = SOLVER.plan(c, {front7:G.f7});
-    G.f7 = st && st.stage === 7 ? st.frame.front : null;
-    G.t = st && TRACK.begin(c, st);
-    if (G.t){ G.t.fk = st.focus ? LC.setKey(LC.colorsAt(c, st.focus)) : null; G.wantOrient = true; }
+    const st = chain(c);
+    G.t = st && st.segs[0].moves.length ? TRACK.begin(c, st) : null;
+    if (G.t){ G.f7 = st.parts[st.parts.length - 1].f7; G.wantOrient = true; }
+    else G.f7 = null;
     G.peer = false;
   }
   // 崩す・巻き戻す・元に戻す：手の記録から形を作り直して、最初から
@@ -2427,11 +2463,15 @@ const GUIDE = (()=>{
       return;
     }
     if (!G.t){ replan(c); show(); return; }
-    const old = G.t.step;
+    const old = cur();
     const r = TRACK.feed(G.t, c, TRACK.colMoves(fr, m));
-    if (r === 'done'){ replan(c); react(G.t && G.t.step.stage > old.stage ? 'hop' : 'sing'); }
+    if (r === 'done'){ replan(c); react(G.t && cur().stage > old.stage ? 'hop' : 'sing'); }
     // 外れすぎた・自分で先へ進んだ：いまの形から決め直す
     else if (r === 'lost' || (r === 'off' && old.stage < 7 && SOLVER.stageOf(c) > old.stage)) replan(c);
+    else if (r === 'on' && cur() !== old){   // つないだ次のまとまりへ進んだ
+      react(cur().stage > old.stage ? 'hop' : 'sing');
+      if (cur().frame.up !== old.frame.up || cur().frame.front !== old.frame.front) G.wantOrient = true;
+    }
     else if (r === 'off' && !G.peer && TRACK.next(G.t).wrong){ G.peer = true; react('peer'); }
     else if (r === 'on') G.peer = false;
     show();
@@ -2445,10 +2485,10 @@ const GUIDE = (()=>{
     if (G.hint === 2) return G.top >= 1 && G.top <= 7 ? GOAL[G.top] : SAY.idle;
     if (!G.t) return SAY.idle;
     if (TRACK.next(G.t).wrong) return SAY.wrong;
-    const st = G.t.step;
+    const st = cur();
     return SAY[st.shape ? st.note + ':' + st.shape : st.note] || GOAL[st.stage];
   }
-  const shownStage = ()=>G.done ? 8 : !active() ? 0 : G.hint === 2 ? (G.top <= 7 ? G.top : 0) : (G.t ? G.t.step.stage : 0);
+  const shownStage = ()=>G.done ? 8 : !active() ? 0 : G.hint === 2 ? (G.top <= 7 ? G.top : 0) : (G.t ? cur().stage : 0);
   function show(){
     card.classList.toggle('hide', !G.on);
     bGuide.querySelector('.v').textContent = G.on ? 'ON' : 'OFF';
@@ -2604,7 +2644,7 @@ const GUIDE = (()=>{
   const cross = (a, b)=>[a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
   const sameDir = (n, v)=>v[n.ax] === n.s;
   function startOrient(){
-    const st = G.t.step, fr = TRACK.frameOf(G.cl);
+    const st = cur(), fr = TRACK.frameOf(G.cl);
     const u = TRACK.toCube(fr, LC.VEC[st.frame.up]), f = TRACK.toCube(fr, LC.VEC[st.frame.front]), r = cross(u, f);
     const vf = viewFrame();
     if (sameDir(vf.U, u) && sameDir(vf.F, f)) return;
@@ -2637,7 +2677,7 @@ const GUIDE = (()=>{
       ring.visible = facing(ring.userData.n);
       ring.userData.inner.rotation.z = 0.07*p;
     } else { for (const g of strips) g.visible = false; ring.visible = false; }
-    setCage(guiding ? G.t.fk : null);
+    setCage(guiding ? cur().fk : null);
     if (cage.visible) cage.scale.setScalar(1 + 0.025*Math.sin(t*Math.PI*2/1.2));
     // 下の帯の高さが変わったら（Safari のツールバーの出入り・タブの切り替えなど、resize が来ないことがある）札とカメラを置き直す
     if (Math.abs($('bar').getBoundingClientRect().top - lastBarTop) > 0.5) fitCamera();
@@ -2678,18 +2718,21 @@ const GUIDE = (()=>{
   function dump(){
     const t = G.t;
     return {on:G.on ? 1 : 0, h:G.hint, top:G.top, d:G.done ? 1 : 0, f7:G.f7,
-      t:t && {s0:TRACK.key(t.s0), st:{stage:t.step.stage, note:t.step.note, shape:t.step.shape || null, frame:t.step.frame,
-        segs:t.step.segs.map(g=>({moves:g.moves, rep:!!g.rep}))}, p:t.ptr, o:t.off, fk:t.fk}};
+      t:t && {s0:TRACK.key(t.s0), st:{segs:t.step.segs.map(g=>({moves:g.moves})), parts:t.step.parts}, p:t.ptr, o:t.off}};
   }
   const okMove = m=>typeof m === 'string' && !!LC.MOVES[m];
   function restoreStep(d, c){
-    const st = d.st;
-    if (typeof d.s0 !== 'string' || d.s0.length !== 54 || !st || !Array.isArray(st.segs) || !st.frame) return null;
+    const st = d.st, ps = st && st.parts;
+    if (typeof d.s0 !== 'string' || d.s0.length !== 54 || !st || !Array.isArray(st.segs) || !Array.isArray(ps) || !ps.length) return null;
     if (!st.segs.every(g=>g && Array.isArray(g.moves) && g.moves.every(okMove)) || !Array.isArray(d.o) || !d.o.every(okMove)) return null;
-    if (![1, 2, 3, 4, 5, 6, 7].includes(st.stage) || !LC.VEC[st.frame.up] || !LC.VEC[st.frame.front]) return null;
-    const t = TRACK.begin(d.s0.split(''), {stage:st.stage, note:String(st.note), shape:st.shape || undefined, frame:{up:st.frame.up, front:st.frame.front}, segs:st.segs});
+    const parts = ps.map(p=>p && [1, 2, 3, 4, 5, 6, 7].includes(p.stage) && p.frame && LC.VEC[p.frame.up] && LC.VEC[p.frame.front] && p.from >= 0 ?
+      {from:p.from | 0, stage:p.stage, note:String(p.note), shape:p.shape ? String(p.shape) : null, frame:{up:p.frame.up, front:p.frame.front},
+        fk:typeof p.fk === 'string' ? p.fk : null, f7:LC.VEC[p.f7] ? p.f7 : null} : null);
+    if (parts.some(p=>!p)) return null;
+    const p0 = parts[0];
+    const t = TRACK.begin(d.s0.split(''), {stage:p0.stage, note:p0.note, shape:p0.shape, frame:p0.frame, segs:st.segs.map(g=>({moves:g.moves})), parts});
     if (!t.seq.length || !(d.p >= 0 && d.p < t.seq.length)) return null;
-    t.ptr = d.p | 0; t.off = d.o.slice(); t.fk = typeof d.fk === 'string' ? d.fk : null;
+    t.ptr = d.p | 0; t.off = d.o.slice();
     return TRACK.fits(t, c) ? t : null;
   }
   function boot(){
@@ -2706,7 +2749,7 @@ const GUIDE = (()=>{
       else {
         let t = null;
         try { t = g && g.t && restoreStep(g.t, c); } catch (e){ t = null; }
-        if (t){ G.t = t; G.f7 = t.step.stage === 7 && LC.VEC[g.f7] ? g.f7 : null; }
+        if (t){ G.t = t; G.f7 = t.step.parts[t.step.parts.length - 1].f7; }
         else replan(c);
         G.wantOrient = false;   // 開き直したときは、残した向きのまま
       }
